@@ -1,0 +1,176 @@
+////////////////////////////////////////////////////////////////////////////////
+// Synchronous FIFO with empty/full flags, and handles simultaneous read/writes.
+//
+// @version 0.1.1
+//
+// @author Jordan Downie
+// @section LICENSE
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER ``AS IS'' AND ANY EXPRESS
+// OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+// OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN
+// NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+// THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+////////////////////////////////////////////////////////////////////////////////
+`timescale 1 ns/1 ps
+
+// -----------------------------------------------------------------------------
+// NOTE:
+//  - This testbench is set up to work with the Quartus *gate-level* netlist by
+//    default (parameters are NOT overridden).
+//  - To run against RTL, comment out the next line so parameters are used.
+// -----------------------------------------------------------------------------
+`define GATE_LEVEL
+
+module fifo_vlg_tst();
+  // constants
+  localparam DATA_WIDTH   = 16;
+  localparam DEPTH        = 16;
+  localparam CLOCK_CYCLES = 50000; // safety stop
+  time clk_period = 20;            // 20 ns = 50 MHz
+
+  // test vector input registers
+  reg                     clk = 0;
+  reg [DATA_WIDTH-1:0]    din = {DATA_WIDTH{1'b0}};
+  reg                     ren = 0;
+  reg                     rst = 1;
+  reg                     wen = 0;
+
+  // wires
+  wire [DATA_WIDTH-1:0]   dout;
+  wire                    empty;
+  wire                    full;
+
+  reg run_clk = 1'b1;
+  integer i = 0;
+
+`ifdef GATE_LEVEL
+  // Gate-level netlists typically strip parameters, so don't override them.
+  fifo i1 (
+         .clk  (clk),
+         .din  (din),
+         .dout (dout),
+         .empty(empty),
+         .full (full),
+         .ren  (ren),
+         .rst  (rst),
+         .wen  (wen)
+       );
+`else
+  // RTL build: keep parameters (match defaults here, but shows intent).
+  fifo #(
+         .DATA_WIDTH(DATA_WIDTH),
+         .DEPTH(DEPTH)
+       ) i1 (
+         .clk  (clk),
+         .din  (din),
+         .dout (dout),
+         .empty(empty),
+         .full (full),
+         .ren  (ren),
+         .rst  (rst),
+         .wen  (wen)
+       );
+`endif
+
+  // Free-running clock, 20 ns period, gated by run_clk
+  always
+  begin
+    #(clk_period/2);
+    if (run_clk)
+      clk = ~clk;
+  end
+
+  // Simple flag monitors
+  always @(posedge clk)
+  begin
+    if (full)
+      $display("[%0t] FULL asserted",  $time);
+    if (empty)
+      $display("[%0t] EMPTY asserted", $time);
+  end
+
+  // Main stimulus
+  initial
+  begin
+    // hold reset for two cycles
+    rst = 1'b1;
+    wen = 1'b0;
+    ren = 1'b0;
+    din = {DATA_WIDTH{1'b0}};
+    repeat (2) @(posedge clk);
+    rst = 1'b0;
+    $display("[%0t] Deassert reset, start test", $time);
+
+    // ----------------------------------------------------------
+    // Test 1: WRITE DEPTH-1 words (expect FULL to assert)
+    // ----------------------------------------------------------
+    repeat (DEPTH-1)
+    begin
+      @(posedge clk);
+      wen <= 1'b1;
+      ren <= 1'b0;
+      din <= $random;
+    end
+    @(posedge clk);
+    wen <= 1'b0; // stop writing
+
+    @(posedge clk);
+    $display("[%0t] After fill: empty=%0d full=%0d", $time, empty, full);
+
+    // ----------------------------------------------------------
+    // Test 2: READ them back (expect EMPTY to assert at end)
+    // ----------------------------------------------------------
+    repeat (DEPTH-1)
+    begin
+      @(posedge clk);
+      ren <= 1'b1;   // issue read
+      // sample dout next cycle (1-cycle latency typical in this FIFO)
+      @(posedge clk);
+      $display("[%0t] READ dout=0x%04h empty=%0d full=%0d", $time, dout, empty, full);
+    end
+    @(posedge clk);
+    ren <= 1'b0;
+
+    // ----------------------------------------------------------
+    // Test 3: Simultaneous R/W for DEPTH cycles
+    // ----------------------------------------------------------
+    repeat (DEPTH)
+    begin
+      @(posedge clk);
+      wen <= 1'b1;
+      ren <= 1'b1;
+      din <= $random;
+      // observe dout one cycle later
+      @(posedge clk);
+      $display("[%0t] R/W dout=0x%04h empty=%0d full=%0d", $time, dout, empty, full);
+    end
+    @(posedge clk);
+    wen <= 1'b0;
+    ren <= 1'b0;
+
+    // end
+    repeat (5) @(posedge clk);
+    $display("[%0t] Test complete", $time);
+    // $finish;
+  end
+
+  // Safety stop
+  integer cycle_count = 0;
+  always @(posedge clk)
+  begin
+    cycle_count = cycle_count + 1;
+    if (cycle_count == CLOCK_CYCLES)
+    begin
+      run_clk <= 1'b0;
+      $display("[%0t] Stopping due to cycle limit", $time);
+      $finish;
+    end
+  end
+
+endmodule
